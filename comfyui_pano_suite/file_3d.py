@@ -92,5 +92,8 @@ def _read_file_3d(source: dict) -> tuple[object, str | None]:
         return None, FILE_NOT_FOUND
     try:
         return _read_scene_file(Types.File3D(str(path)), None), None
-    except (ValueError, OSError) as error:
+    except ValueError as error:
         return None, str(error)
+    except OSError as error:
+        # Without its filename: the route and the node's warning would show the server's path.
+        return None, error.strerror or "the file could not be read"
