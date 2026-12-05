@@ -1,11 +1,14 @@
 """The editor's route for the editor file of a 3D file `file` Source (docs/studio-node.md, "3D ファイルの `file` の
 Source のエディタ用ファイル")."""
 import asyncio
+import base64
 import json
+import struct
 import sys
 import threading
 import types
 
+import numpy as np
 import pytest
 import torch
 
@@ -18,8 +21,10 @@ from comfy_extras.nodes_gaussian_splat import SplatToFile3D
 from comfy_extras.nodes_save_3d import save_glb
 
 from comfyui_pano_suite import nodes, routes
+from comfyui_pano_suite.core import stickers
 from comfyui_pano_suite.core.temp_files import TEMP_FILES
 from scene_test_helpers import blob, blobs, temp_entry_path, triangle_glb
+from test_comfy_file_path import NoFilesystemPath
 from comfyui_pano_suite.file_3d import _read_scene_file
 from comfyui_pano_suite.media_ui import _scene_ui
 from comfyui_pano_suite.scene_files import write_editor_files
@@ -161,6 +166,71 @@ def test_requests_for_what_is_not_a_3d_file_in_the_input_folder_are_400(input_di
     _glb(input_dir.parent / "outside" / "secret.glb")
 
     assert _post(body) == (400, {"error": error})
+
+
+@pytest.mark.parametrize("filename", ["\\\\host\\share\\x.glb", "//host/share/x.glb", "C:\\x.glb", "x\0.glb"])
+def test_paths_outside_the_input_folder_are_400_before_any_filesystem_call(input_dir, monkeypatch, filename):
+    # On Windows a UNC path in a filesystem call opens a connection to the host it names.
+    monkeypatch.setattr(stickers, "Path", NoFilesystemPath)
+
+    assert _post({"filename": filename}) == (400, {"error": f"Could not read the 3D file {filename}: the file was not found."})
+
+
+def _gltf(images=(), image_source=0, buffer_uri=None) -> dict:
+    """A glTF of one textured triangle whose buffer is a data URI (or `buffer_uri`), with the given `images` (a list,
+    or a dict the texture looks up by the key `image_source`), so that the core reads the texture's image."""
+    data = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32).tobytes() + np.array([[0, 0], [1, 0], [0, 1]], np.float32).tobytes()
+    return {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 0}]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+            "textures": [{"source": image_source}], "images": images,
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                          {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 24}],
+            "buffers": [{"uri": buffer_uri or "data:application/octet-stream;base64," + base64.b64encode(data).decode(), "byteLength": len(data)}]}
+
+
+def _glb_container(gltf: dict) -> bytes:
+    text = json.dumps(gltf).encode()
+    text += b" " * (-len(text) % 4)
+    return struct.pack("<4sII", b"glTF", 2, 20 + len(text)) + struct.pack("<I4s", len(text), b"JSON") + text
+
+
+@pytest.mark.parametrize("name, gltf, uri", [
+    ("x.gltf", _gltf(buffer_uri="//host/share/b.bin"), "//host/share/b.bin"),
+    ("x.gltf", _gltf(buffer_uri="%5C%5Chost%5Cshare%5Cb.bin"), "%5C%5Chost%5Cshare%5Cb.bin"),
+    ("x.gltf", _gltf(buffer_uri="../outside/secret.bin"), "../outside/secret.bin"),
+    ("x.gltf", _gltf([{"uri": "//host/share/t.png"}]), "//host/share/t.png"),
+    ("x.gltf", _gltf({"k": {"uri": "//host/share/t.png"}}, "k"), "//host/share/t.png"),
+    ("x.glb", _gltf(buffer_uri="//host/share/b.bin"), "//host/share/b.bin"),
+])
+def test_a_gltf_naming_a_file_outside_its_folder_is_422_before_the_core_reads_it(input_dir, monkeypatch, name, gltf, uri):
+    # The core's reader resolves the path before it checks it (gltf_read._resolve_uri).
+    gltf_read = pytest.importorskip("comfy_extras.mesh3d.fileio.gltf_read")
+    monkeypatch.setattr(gltf_read, "_resolve_uri", lambda *_args: pytest.fail("the core read the URI"))
+    (input_dir / "3d" / name).write_bytes(_glb_container(gltf) if name.endswith(".glb") else json.dumps(gltf).encode())
+
+    assert _post({"filename": name, "subfolder": "3d"}) == (422, {"error": (
+        f"Could not read the 3D file 3d/{name}: it refers to the file {uri} outside its folder.")})
+
+
+@pytest.mark.parametrize("images", [None, 3])
+def test_a_gltf_without_textures_reads_whatever_its_images_hold(input_dir, images):
+    gltf = _gltf()
+    del gltf["textures"], gltf["materials"], gltf["meshes"][0]["primitives"][0]["material"]
+    gltf["images"] = images
+    (input_dir / "3d" / "x.gltf").write_text(json.dumps(gltf))
+
+    assert _post({"filename": "x.gltf", "subfolder": "3d"})[0] == 200
+
+
+def test_a_file_the_reader_cannot_open_is_422_without_the_servers_path(input_dir):
+    (input_dir / "3d" / "x.gltf").write_text(json.dumps(_gltf(buffer_uri="missing.bin")))
+
+    status, body = _post({"filename": "x.gltf", "subfolder": "3d"})
+
+    assert status == 422 and str(input_dir) not in body["error"]
+    assert body["error"] == "Could not read the 3D file 3d/x.gltf: No such file or directory."
 
 
 def test_files_the_readers_cannot_read_are_422(input_dir):

@@ -1,5 +1,5 @@
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import numpy as np
 from PIL import Image
@@ -30,15 +30,26 @@ def read_image_file_rgba8(path: Path) -> np.ndarray:
     return CACHE.get_or_put("image_file", file_key(path), lambda: _decode_rgba8(path))
 
 
+def names_outside(text: str) -> bool:
+    """Whether a relative path names a place outside the folder it is joined to, told by its text alone so that no
+    filesystem call sees it first: an absolute, drive, or UNC path on Windows or POSIX, a `..` part, or a NUL, which
+    no filesystem call takes."""
+    windows = PureWindowsPath(text)
+    return bool(windows.anchor or PurePosixPath(text).anchor) or ".." in windows.parts or "\0" in text
+
+
 def comfy_file_path(filename: str, subfolder: str, storage: str) -> Path | None:
     """The path of a file in ComfyUI's input, output, or temp directory, or None for a path outside it or a file
-    that is not there."""
+    that is not there. A path outside is refused by its text before any filesystem call, since on Windows a UNC path
+    makes the call open a connection to the host it names; the resolved path is checked again for links."""
     if folder_paths is None:
         return None
     filename = str(filename or "").strip()
     if not filename:
         return None
     subfolder = str(subfolder or "").strip().strip("/\\")
+    if names_outside(filename) or names_outside(subfolder):
+        return None
     storage = str(storage or "input").strip().lower()
     if storage == "output":
         base = Path(folder_paths.get_output_directory())
@@ -46,14 +57,13 @@ def comfy_file_path(filename: str, subfolder: str, storage: str) -> Path | None:
         base = Path(folder_paths.get_temp_directory())
     else:
         base = Path(folder_paths.get_input_directory())
-    p = (base / subfolder / filename).resolve() if subfolder else (base / filename).resolve()
     try:
+        p = (base / subfolder / filename).resolve() if subfolder else (base / filename).resolve()
         p.relative_to(base.resolve())
-    except Exception:
+        return p if p.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        # These name the server's path, which a caller must not see; a symlink loop is a RuntimeError before 3.13.
         return None
-    if not p.exists() or not p.is_file():
-        return None
-    return p
 
 
 def _load_comfy_file_rgba8(filename: str, subfolder: str, storage: str) -> np.ndarray | None:

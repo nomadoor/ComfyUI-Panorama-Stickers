@@ -244,9 +244,11 @@ def test_video_failure_is_a_deduplicated_warning_and_single_frame_is_skipped():
 
     def fail_encode(frames, fps, *, audio=None, progress_callback=None):
         calls.append(frames)
-        raise RuntimeError("encoder unavailable")
+        raise RuntimeError("[Errno 28] No space left on device: '/srv/comfy/temp/pano_video_1.mp4'")
 
-    runtime = NodeRuntime(encode_video=fail_encode, make_video_payload=lambda *args, **kwargs: {})
+    logged = []
+    logger = SimpleNamespace(warning=lambda template, *args, **_: logged.append(template % args))
+    runtime = NodeRuntime(encode_video=fail_encode, make_video_payload=lambda *args, **kwargs: {}, logger=logger)
     ui = {}
 
     runtime.append_video(
@@ -261,7 +263,26 @@ def test_video_failure_is_a_deduplicated_warning_and_single_frame_is_skipped():
     runtime.append_video(ui, two_frames, 24.0, None, warning_key="warnings")
 
     assert calls == [two_frames, two_frames]
-    assert ui == {"warnings": ["Video UI cache generation failed: encoder unavailable"]}
+    # The warning goes to the browser, so it leaves out the exception, which can name a server path; the log keeps it.
+    assert ui == {"warnings": ["Video UI cache generation failed; see the ComfyUI log"]}
+    assert any("/srv/comfy/temp/pano_video_1.mp4" in line for line in logged)
+
+
+def test_cached_video_failure_warning_leaves_out_the_exception():
+    from comfyui_pano_suite.core.cache import MemoryCache
+    from comfyui_pano_suite.node_runtime import NodeRuntime
+
+    def fail_encode(frames, fps, *, audio=None, progress_callback=None):
+        raise RuntimeError("[Errno 13] Permission denied: '/srv/comfy/temp/pano_video_1.mp4'")
+
+    logged = []
+    logger = SimpleNamespace(warning=lambda template, *args, **_: logged.append(template % args))
+    runtime = NodeRuntime(encode_video=fail_encode, make_video_payload=lambda *args, **kwargs: {}, cache_store=MemoryCache(), logger=logger)
+    ui = {}
+    runtime.append_cached_video(ui, np.zeros((2, 2, 4, 3), dtype=np.float32), 24.0, None, cache_key=("k",), warning_key="warnings", unavailable_message="MP4 preview encoding unavailable")
+
+    assert ui == {"warnings": ["MP4 preview encoding unavailable; see the ComfyUI log"]}
+    assert any("/srv/comfy/temp/pano_video_1.mp4" in line for line in logged)
 
 
 def test_video_cache_access_refreshes_lru_and_keeps_evicted_files(tmp_path):

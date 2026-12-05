@@ -360,7 +360,9 @@ class NodeRuntime:
                 meta[0]["has_audio"] = self.audio_has_waveform(audio)
             self.merge_ui_payload(ui_ret, payload)
         except Exception as ex:
-            self.warn(ui_ret, warning_key, f"Video UI cache generation failed: {ex}")
+            # The exception can name the encoder's file; the warning goes to the browser, so only the log keeps it.
+            self._logger.warning("Video UI cache generation failed: %s", ex, exc_info=True)
+            self.warn(ui_ret, warning_key, "Video UI cache generation failed; see the ComfyUI log")
 
     def append_cached_video(
         self,
@@ -396,7 +398,8 @@ class NodeRuntime:
                     progress_callback=progress_callback,
                 )
             except Exception as ex:
-                self.warn(ui_ret, warning_key, f"{unavailable_message} ({ex})")
+                self._logger.warning("%s (%s)", unavailable_message, ex, exc_info=True)
+                self.warn(ui_ret, warning_key, f"{unavailable_message}; see the ComfyUI log")
                 return
             self.cache.put("video", cache_key, mp4_path)
         elif status_callback is not None:
