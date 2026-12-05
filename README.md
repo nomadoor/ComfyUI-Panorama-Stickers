@@ -88,6 +88,7 @@ If only the editor is extremely slow, open `chrome://gpu` (`edge://gpu` for Edge
 
 ## Changelog
 
+- **2.2.4**: File names and glTF references that point outside ComfyUI's folders, including `..` and Windows network paths, are refused before any file is opened. Error messages and warnings no longer show the server's file paths.
 - **2.2.3**: Added Panorama Circular RoPE and Panorama Circular VAE, which make Qwen Image 2.1 draw a 360° panorama whose left and right edges join. Field of view can also be shown in mm, set in the ComfyUI settings under Panorama Stickers > Editor > H FOV unit. Fixes.
 - **2.2.2**: The Move gizmo's plane handles are larger and always on the side facing you. Hovering a handle shows the axes it moves along. The selected 3D object's box no longer draws the edges behind it.
 - **2.2.1**: The shortcut list (?) shows every operation on one page. Ctrl + A selects all Keyframes after a click on the Timeline. Fixes.
