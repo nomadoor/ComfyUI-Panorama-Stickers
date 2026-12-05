@@ -6,6 +6,7 @@ A MESH item is drawn as three.js draws its editor GLB, which the core's `save_gl
 core marks it `unlit` (docs/render-contract.md, "光が効く要素", "材質")."""
 import logging
 import os
+import urllib.parse
 from dataclasses import replace
 
 import torch
@@ -14,6 +15,7 @@ from comfy_api.latest import Types
 from .core.cache import CACHE
 from .core.gltf_animation import has_animation, read_animation
 from .core.mesh_render import BARE_COLOR, MeshItem, MeshMaterial, mesh_content
+from .core.stickers import names_outside
 from .core_adapters import (
     DA3GeometryToMesh,
     Get3DComponents,
@@ -66,6 +68,7 @@ def read_mesh_file(file: Types.File3D) -> Types.MESH:
     data = file.get_bytes()
     gltf, _bin = parse_container(data)
     _refuse_compressed_gltf(gltf)
+    _refuse_files_outside_gltf(gltf)
     mesh = Get3DComponents.execute(file).result[0]
     if not has_animation(gltf):
         return mesh
@@ -77,6 +80,19 @@ def read_mesh_file(file: Types.File3D) -> Types.MESH:
                          "so its animation cannot be drawn")
     self_contained = all(str(buffer.get("uri", "data:")).startswith("data:") for buffer in gltf.get("buffers", []))
     return AnimatedMesh(mesh, animation, source, self_contained)
+
+
+def _refuse_files_outside_gltf(gltf: dict):
+    """Refuse a buffer or image file outside the glTF's folder by its URI's text: the core's reader resolves the path
+    before it checks it, and on Windows resolving a UNC path opens a connection to the host it names."""
+    for key in ("buffers", "images"):
+        # The core looks an image up by the key its texture names, so a dict of them is read as well as a list.
+        items = gltf.get(key)
+        items = items.values() if isinstance(items, dict) else items if isinstance(items, list) else ()
+        for item in items:
+            uri = item.get("uri") if isinstance(item, dict) else None
+            if isinstance(uri, str) and not uri.startswith("data:") and names_outside(urllib.parse.unquote(uri)):
+                raise ValueError(f"it refers to the file {uri} outside its folder")
 
 
 def _refuse_compressed_gltf(gltf: dict):
